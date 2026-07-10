@@ -245,16 +245,33 @@ const PARENT_ORIGIN = 'https://t1mmoc.github.io';
 function el(html){const d=document.createElement('div');d.innerHTML=html;return d.firstChild;}
 const box = document.getElementById('box');
 let sess = localStorage.getItem('blog_session') || null;  // 兜底（仅顶层/ dev 直开 /reader 时有效）
+
+// 把当前内容高度回报父页，父页据此动态调整 iframe 高度，避免滚动条/截断
+function reportHeight(){
+  try {
+    const h = Math.ceil(document.documentElement.scrollHeight || document.body.scrollHeight || 0);
+    if (h > 0) parent.postMessage({ type:'blog:resize', article: ARTICLE, height: h }, PARENT_ORIGIN);
+  } catch(e){}
+}
+// 父页同步站点主题（深/浅色），让 iframe 背景与正文一致
+function setTheme(t){
+  if(!t) return;
+  document.body.className = (t === 'dark') ? 'dark' : 'light';
+  reportHeight();
+}
+
 function showLogin(){
   box.innerHTML='';
   box.appendChild(el('<p>本文已加密，需登录 GitHub 解锁。</p>'));
-  const a = el('<a href="'+BLOG+'/api/auth/authorize?redirect='+encodeURIComponent(RETURN)+'&admin=0" target="_top" rel="noopener noreferrer" style="display:inline-block;padding:8px 14px;cursor:pointer;background:#24292f;color:#fff;text-decoration:none;border-radius:6px;font-size:14px">🔓 用 GitHub 登录解锁</a>');
+  const a = el('<a class="btn" href="'+BLOG+'/api/auth/authorize?redirect='+encodeURIComponent(RETURN)+'&admin=0" target="_top" rel="noopener noreferrer">🔓 用 GitHub 登录解锁</a>');
   box.appendChild(a);
+  reportHeight();
 }
 function unlockFlow(){
   if(!sess){ showLogin(); return; }
   box.innerHTML='';
   box.appendChild(el('<p>正在解锁…</p>'));
+  reportHeight();
   fetch(BLOG + '/api/unlock?article=' + encodeURIComponent(ARTICLE), { headers: { 'x-session': sess } })
     .then(r=>r.json()).then(d=>{
       if(d.error){
@@ -263,14 +280,17 @@ function unlockFlow(){
         if(d.github_id) msg+='（登录账号: '+d.github_id+'）';
         box.appendChild(el('<p style="color:#c00">'+msg+'</p>'));
         if(d.error==='bad_session'){ try{localStorage.removeItem('blog_session');}catch(e){} sess=null; showLogin(); }
+        reportHeight();
         return;
       }
       parent.postMessage({ type:'blog:key', article: ARTICLE, k: d.k, iv: d.iv }, '*');
       box.innerHTML='';
       box.appendChild(el('<p style="color:#0a0">✅ 已解锁，正文已显示。</p>'));
+      reportHeight();
     }).catch(e=>{
       box.innerHTML='';
       box.appendChild(el('<p style="color:#c00">请求出错</p>'));
+      reportHeight();
     });
 }
 // 接收父页（博客文章页）转交的 session —— 绕过跨域 localStorage 分区
@@ -278,14 +298,26 @@ window.addEventListener('message', function(ev){
   if(ev.origin !== PARENT_ORIGIN) return;
   const d = ev.data || {};
   if(d.type === 'blog:session' && d.article === ARTICLE){ sess = d.session; unlockFlow(); }
+  else if(d.type === 'blog:theme' && d.article === ARTICLE){ setTheme(d.theme); }
 });
-window.addEventListener('load', function(){ try{ parent.postMessage({ type:'blog:ready', article: ARTICLE }, '*'); }catch(e){} });
+window.addEventListener('load', function(){ try{ parent.postMessage({ type:'blog:ready', article: ARTICLE }, '*'); }catch(e){} reportHeight(); });
+window.addEventListener('resize', reportHeight);
 if(sess){ unlockFlow(); }
-else { box.appendChild(el('<p>正在检查解锁状态…</p>')); setTimeout(function(){ if(!sess) showLogin(); }, 1000); }
+else { box.appendChild(el('<p>正在检查解锁状态…</p>')); reportHeight(); setTimeout(function(){ if(!sess) showLogin(); }, 1000); }
 `;
 
 function readerHtml(id, ret) {
-  return '<!doctype html><html><head><meta charset="utf-8"><title>解锁</title><style>body{font-family:system-ui;padding:16px}</style></head><body><div id="box"></div><script>' + READER_JS(id, ret) + '</script></body></html>';
+  const css = [
+    'html,body{margin:0}',
+    'body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:14px;background:#ffffff;color:#1a1a1a;overflow:hidden}',
+    'p{margin:0 0 10px}',
+    'a.btn{display:inline-block;padding:8px 14px;cursor:pointer;background:#24292f;color:#fff;text-decoration:none;border-radius:6px;font-size:14px;line-height:1.4}',
+    'a.btn:hover{opacity:.9}',
+    '@media (prefers-color-scheme: dark){body{background:#1d1e20;color:#c4c4c5}}',
+    'body.dark{background:#1d1e20;color:#c4c4c5}',
+    'body.light{background:#ffffff;color:#1a1a1a}'
+  ].join('');
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>解锁</title><style>' + css + '</style></head><body><div id="box"></div><script>' + READER_JS(id, ret) + '</script></body></html>';
 }
 
 function devLoginHtml(redirect, admin) {
