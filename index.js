@@ -246,10 +246,15 @@ function el(html){const d=document.createElement('div');d.innerHTML=html;return 
 const box = document.getElementById('box');
 let sess = localStorage.getItem('blog_session') || null;  // 兜底（仅顶层/ dev 直开 /reader 时有效）
 
-// 把当前内容高度回报父页，父页据此动态调整 iframe 高度，避免滚动条/截断
+// 把当前内容高度回报父页，父页据此动态调整 iframe 高度，避免滚动条/截断。
+// 必须取 #box 的「真实内容高度」：documentElement.scrollHeight 在 iframe 内会等于视口高，
+// 父页每轮 +4 又抬高视口，导致无限自增。这里用 box 自身高度 + body 上下 padding，
+// 与 iframe 视口无关，锁定为内容真实高度，避免无限增长。
 function reportHeight(){
   try {
-    const h = Math.ceil(document.documentElement.scrollHeight || document.body.scrollHeight || 0);
+    const cs = getComputedStyle(document.body);
+    const pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+    const h = Math.ceil(box.getBoundingClientRect().height + pad);
     if (h > 0) parent.postMessage({ type:'blog:resize', article: ARTICLE, height: h }, PARENT_ORIGIN);
   } catch(e){}
 }
@@ -307,15 +312,21 @@ else { box.appendChild(el('<p>正在检查解锁状态…</p>')); reportHeight()
 `;
 
 function readerHtml(id, ret) {
+  // 设计要点：iframe 背景透明，透出父页（已是毛玻璃）背景；#box 做成圆角卡片。
+  // 不在 iframe 内再加 backdrop-filter，避免与父页毛玻璃叠加成「双层毛玻璃」。
   const css = [
-    'html,body{margin:0}',
-    'body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:14px;background:#ffffff;color:#1a1a1a;overflow:hidden}',
-    'p{margin:0 0 10px}',
-    'a.btn{display:inline-block;padding:8px 14px;cursor:pointer;background:#24292f;color:#fff;text-decoration:none;border-radius:6px;font-size:14px;line-height:1.4}',
-    'a.btn:hover{opacity:.9}',
-    '@media (prefers-color-scheme: dark){body{background:#1d1e20;color:#c4c4c5}}',
-    'body.dark{background:#1d1e20;color:#c4c4c5}',
-    'body.light{background:#ffffff;color:#1a1a1a}'
+    'html,body{margin:0;background:transparent}',
+    'body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:14px;color:#1a1a1a;overflow:hidden;-webkit-text-size-adjust:100%}',
+    '#box{border-radius:12px;background:rgba(255,255,255,.72);border:1px solid rgba(0,0,0,.10);box-shadow:0 2px 10px rgba(0,0,0,.08);padding:16px}',
+    'p{margin:0 0 10px}p:last-child{margin-bottom:0}',
+    'a.btn{display:inline-block;padding:9px 16px;cursor:pointer;background:#24292f;color:#fff;text-decoration:none;border-radius:8px;font-size:14px;line-height:1.4;border:1px solid transparent}',
+    'a.btn:hover{opacity:.92}',
+    'body.dark{color:#e6e6e6}',
+    'body.dark #box{background:rgba(40,42,46,.72);border:1px solid rgba(255,255,255,.12);box-shadow:0 2px 10px rgba(0,0,0,.35)}',
+    '@media (prefers-color-scheme: dark){',
+    '  body:not(.light){color:#e6e6e6}',
+    '  body:not(.light) #box{background:rgba(40,42,46,.72);border:1px solid rgba(255,255,255,.12);box-shadow:0 2px 10px rgba(0,0,0,.35)}',
+    '}'
   ].join('');
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>解锁</title><style>' + css + '</style></head><body><div id="box"></div><script>' + READER_JS(id, ret) + '</script></body></html>';
 }
