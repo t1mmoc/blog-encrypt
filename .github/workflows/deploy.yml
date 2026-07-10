@@ -1,0 +1,32 @@
+name: Deploy blog-encrypt worker
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# 只需读仓库内容；部署用 Cloudflare Token（GitHub Secret），不需要写权限
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Deploy to Cloudflare Worker
+        env:
+          # 以下 5 项均在仓库 Settings → Secrets and variables → Actions 中配置
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}          # Cloudflare API Token（账号级）
+          WORKER_SECRET: ${{ secrets.WORKER_SECRET }}          # 必须与线上一致，否则旧 session 全部失效
+          ADMIN_API_TOKEN: ${{ secrets.ADMIN_API_TOKEN }}      # admin CLI 调用令牌
+          GH_CLIENT_ID: ${{ secrets.GH_CLIENT_ID }}            # GitHub OAuth App Client ID
+          GH_CLIENT_SECRET: ${{ secrets.GH_CLIENT_SECRET }}    # 不配置则部署为 DEV 模式（无真实 OAuth）
+        run: python deploy.py

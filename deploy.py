@@ -13,7 +13,11 @@ SCRIPT_NAME = "blog-encrypt"
 BASE = os.path.dirname(os.path.abspath(__file__))
 
 
-def read_or_gen(path, n=32):
+def read_secret(name, path, n=32):
+    # CI/CD 优先用环境变量（GitHub Secrets），避免每次重新随机生成导致线上 session 失效
+    env = os.environ.get(name)
+    if env:
+        return env
     if os.path.exists(path):
         with open(path) as f:
             return f.read().strip()
@@ -23,9 +27,10 @@ def read_or_gen(path, n=32):
     return v
 
 
-# WORKER_SECRET（session 加密密钥）与 ADMIN_API_TOKEN（author CLI 用）随机生成并持久化，避免重跑换 key
-WORKER_SECRET = read_or_gen(os.path.join(BASE, ".worker_secret"))
-ADMIN_API_TOKEN = read_or_gen(os.path.join(BASE, ".admin_token"))
+# WORKER_SECRET（session 加密密钥）与 ADMIN_API_TOKEN（author CLI 用）
+# 本地开发：从 .worker_secret / .admin_token 读取（已 gitignore）；CI：从同名环境变量读取
+WORKER_SECRET = read_secret("WORKER_SECRET", os.path.join(BASE, ".worker_secret"))
+ADMIN_API_TOKEN = read_secret("ADMIN_API_TOKEN", os.path.join(BASE, ".admin_token"))
 
 H = {"Authorization": "Bearer %s" % TOKEN}
 
@@ -120,8 +125,8 @@ st, res = api("POST", "/zones/%s/dns_records" % ZONE_ID,
 print("DNS", st, ok(res) or st in (400, 409))
 
 print("\n=== DONE ===")
-print("WORKER_SECRET =", WORKER_SECRET)
-print("ADMIN_API_TOKEN =", ADMIN_API_TOKEN)
+print("WORKER_SECRET =", "<set, len %d>" % len(WORKER_SECRET))
+print("ADMIN_API_TOKEN =", "<set, len %d>" % len(ADMIN_API_TOKEN))
 print("ENDPOINT = https://blog.tmoc.qzz.io")
 if GH_CLIENT_SECRET:
     print("PROD MODE 已启用（AUTH_GITHUB_CLIENT_SECRET 已绑定）—— 真实 GitHub OAuth 生效")
