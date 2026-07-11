@@ -241,7 +241,8 @@ const READER_JS = (id, ret) => `
 const ARTICLE = ${JSON.stringify(id)};
 const RETURN = ${JSON.stringify(ret)} || document.referrer || 'https://t1mmoc.github.io';
 const BLOG = 'https://blog.tmoc.qzz.io';
-const PARENT_ORIGIN = 'https://t1mmoc.github.io';
+// 父页可能来自 t1mmoc.github.io 或 blog.tmoc.qzz.io（同一 worker 同时服务两个源），都视为可信父页
+const PARENT_ORIGINS = ['https://t1mmoc.github.io', 'https://blog.tmoc.qzz.io'];
 function el(html){const d=document.createElement('div');d.innerHTML=html;return d.firstChild;}
 const box = document.getElementById('box');
 let sess = localStorage.getItem('blog_session') || null;  // 兜底（仅顶层/ dev 直开 /reader 时有效）
@@ -255,7 +256,7 @@ function reportHeight(){
     const cs = getComputedStyle(document.body);
     const pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
     const h = Math.ceil(box.getBoundingClientRect().height + pad);
-    if (h > 0) parent.postMessage({ type:'blog:resize', article: ARTICLE, height: h }, PARENT_ORIGIN);
+    if (h > 0) parent.postMessage({ type:'blog:resize', article: ARTICLE, height: h }, '*');
   } catch(e){}
 }
 // 父页同步站点主题（深/浅色），让 iframe 背景与正文一致
@@ -300,7 +301,7 @@ function unlockFlow(){
 }
 // 接收父页（博客文章页）转交的 session —— 绕过跨域 localStorage 分区
 window.addEventListener('message', function(ev){
-  if(ev.origin !== PARENT_ORIGIN) return;
+  if(!PARENT_ORIGINS.includes(ev.origin)) return;
   const d = ev.data || {};
   if(d.type === 'blog:session' && d.article === ARTICLE){ sess = d.session; unlockFlow(); }
   else if(d.type === 'blog:theme' && d.article === ARTICLE){ setTheme(d.theme); }
@@ -344,25 +345,55 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 }
 
+// ---------- 反代博客内容（blog.tmoc.qzz.io 的其余路径 → GitHub Pages，边缘缓存加速） ----------
+// 仅 /api、/reader、/health 由 worker 处理；其余（正文 / 静态资源 / cipher 密文）反代到 GitHub Pages。
+// 两个缓存层：CF 边缘缓存（cf.cacheTtl）+ Worker Cache API（同数据中心二次加速）。
+async function proxyToContent(request, event) {
+  const c = cfg();
+  const url = new URL(request.url);
+  const target = c.contentOrigin + url.pathname + url.search;
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    try {
+      const cached = await caches.default.match(request);
+      if (cached) return cached;
+    } catch (e) {}
+    const resp = await fetch(target, {
+      method: request.method,
+      redirect: 'follow',
+      cf: { cacheTtl: 300, cacheEverything: true },
+    });
+    if (resp.status === 200) {
+      try { event.waitUntil(caches.default.put(request, resp.clone())); } catch (e) {}
+    }
+    return resp;
+  }
+  return await fetch(target, { method: request.method, body: request.body, redirect: 'follow' });
+}
+
 // ---------- entry ----------
-async function handle(request) {
+async function handle(request, event) {
   const url = new URL(request.url);
   const p = url.pathname;
   const c = cfg();
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(c) });
   try {
-    if (p === '/api/auth/authorize') return await authAuthorize(request, url);
-    if (p === '/api/auth/callback' || p === '/api/auth/callback/') return await authCallback(request, url);
-    if (p === '/api/unlock') return await unlock(request, url);
-    if (p.startsWith('/api/admin/')) return await adminApi(request, url);
-    if (p === '/reader') return serveReader(url);
+    // worker 专属命名空间：/api/* 全部由 worker 处理（OAuth / 解锁 / 管理），未知子路径返回 404
+    if (p.startsWith('/api/')) {
+      if (p === '/api/auth/authorize') return await authAuthorize(request, url);
+      if (p === '/api/auth/callback' || p === '/api/auth/callback/') return await authCallback(request, url);
+      if (p === '/api/unlock') return await unlock(request, url);
+      if (p.startsWith('/api/admin/')) return await adminApi(request, url);
+      return json({ ok: false, error: 'not_found' }, 404, c);
+    }
+    if (p === '/reader' || p.startsWith('/reader/')) return serveReader(url);
     if (p === '/health') return json({ ok: true, dev: c.dev }, 200, c);
-    return json({ ok: false, error: 'not_found' }, 404, c);
+    // 其余路径（博客内容）反代到 GitHub Pages 并边缘缓存 —— 实现「橙云加速」且 /api 保留给 worker
+    return await proxyToContent(request, event);
   } catch (e) {
     return json({ ok: false, error: String(e), name: e && e.name }, 500, c);
   }
 }
 
 addEventListener('fetch', event => {
-  event.respondWith(handle(event.request));
+  event.respondWith(handle(event.request, event));
 });
