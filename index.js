@@ -25,6 +25,15 @@ function cors(c) {
   };
 }
 
+// 生成 n 字节随机数的 base64（用于 web 后台生成加密密钥；CF Workers 提供 Web Crypto）
+function randB64(n) {
+  const a = new Uint8Array(n);
+  crypto.getRandomValues(a);
+  let s = '';
+  for (let i = 0; i < a.length; i++) s += String.fromCharCode(a[i]);
+  return btoa(s);
+}
+
 function json(o, status = 200, c) {
   const h = { 'content-type': 'application/json; charset=utf-8' };
   if (c) Object.assign(h, cors(c));
@@ -199,10 +208,18 @@ async function adminApi(request, url) {
 
   if (p === '/api/admin/article' && (method === 'POST' || method === 'PUT')) {
     const b = await request.json().catch(() => null);
-    if (!b || !b.id || !b.k_article || !b.iv) return json({ error: 'bad_body' }, 400, c);
+    if (!b || !b.id) return json({ error: 'bad_body' }, 400, c);
     if (!Array.isArray(b.acl)) b.acl = [];
-    await BLOG_KV.put('article:' + b.id, JSON.stringify({ k_article: b.k_article, iv: b.iv, acl: b.acl }));
-    return json({ ok: true, id: b.id }, 200, c);
+    let k = b.k_article, iv = b.iv;
+    const generated = (!k || !iv);
+    if (generated) {
+      // web 后台流程：GitHub 登录后填 id+人员，点按即由服务端生成密钥并写 KV，
+      // 返回密钥 JSON 给调用方本地加密（author.mjs --key-json），无需 admin token。
+      k = randB64(32);
+      iv = randB64(12);
+    }
+    await BLOG_KV.put('article:' + b.id, JSON.stringify({ k_article: k, iv, acl: b.acl }));
+    return json({ ok: true, id: b.id, k_article: k, iv, acl: b.acl, generated }, 200, c);
   }
 
   let m = p.match(/^\/api\/admin\/article\/([^/]+)\/acl$/);
